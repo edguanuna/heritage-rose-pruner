@@ -1,0 +1,15 @@
+{
+  "rose_type": "heritage",
+  "cuts": [
+    {
+      "x": 862,
+      "y": 1815,
+      "when": "January"
+    }
+  ],
+  "guessed_type": true,
+  "_usage": {
+    "input_tokens": 6045,
+    "output_tokens": 473
+  }
+}

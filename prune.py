@@ -1,13 +1,14 @@
-"""Heritage rose pruning prototype.
+"""Rose pruning prototype for San Diego.
 
-Sends a photo of a rose plus heritage-rose pruning rules to Claude, gets back a structured
-plan (canes it sees + numbered cuts with pixel positions), and draws it onto the photo.
+Asks what type of rose it is (or "I don't know"), sends the photo and the pruning rules to
+Claude in one request, and draws the cuts onto the photo with when to make them.
 
 Usage:
-    python prune.py photos/zephirine_5691.jpg --rose-class bourbon --variety "Zéphirine Drouhin"
-    python prune.py photos/*.jpg --rose-class bourbon --month December
+    python prune.py photos/zephirine_5691.jpg              # asks for the rose type
+    python prune.py photos/*.jpg --rose-type heritage
+    python prune.py photos/*.jpg --rose-type unknown       # Claude picks one of the three
 
-Outputs, per photo, in out/: <name>_plan.png (annotated), <name>_plan.json, <name>_plan.md
+Outputs, per photo, in out/: <name>_cuts.png (annotated) and <name>_cuts.json
 """
 
 from __future__ import annotations
@@ -18,117 +19,48 @@ import io
 import json
 import math
 import sys
-import textwrap
 from pathlib import Path
 
 import anthropic
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-from pydantic import BaseModel, ValidationError
 
-from heritage_rules import ROSE_CLASSES, SYSTEM_PROMPT, class_brief
+from rose_rules import ROSE_TYPES, SYSTEM_PROMPT, WHEN_OPTIONS
 
 MODEL = "claude-opus-5-5"
-# Claude 4.7+ high-resolution vision limits (see Anthropic "vision coordinates" docs).
+# Thinking depth. Lower = fewer output tokens, but cut placement may get less careful.
+EFFORT = "medium"
+# Claude 4.7+ high-resolution vision limits (Anthropic "vision coordinates" docs).
 MAX_EDGE, MAX_VISUAL_TOKENS = 2576, 4784
+UNKNOWN = "unknown"
 
 
-# ---------- structured output ----------
+# ---------- answer format ----------
 
-class Point(BaseModel):
-    x: int
-    y: int
-
-
-class Cane(BaseModel):
-    id: str
-    path: list[Point]
-    age: str  # young_green | mature | old_woody | dead | unclear
-    keep: bool
-    note: str
-
-
-class Cut(BaseModel):
-    step: int
-    cane_id: str
-    x: int
-    y: int
-    action: str  # remove_at_base | cut_back_to_live_wood | shorten_lateral | remove_twiggy_growth | shorten_cane
-    instruction: str
-    reason: str
-
-
-class PruningPlan(BaseModel):
-    what_i_see: str
-    timing_advice: str
-    confidence: str  # low | medium | high
-    canes: list[Cane]
-    cuts: list[Cut]
-    leave_alone: str
-    better_photo_tips: list[str]
-
-
-_point = {
-    "type": "object",
-    "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}},
-    "required": ["x", "y"],
-    "additionalProperties": False,
-}
-
-PLAN_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "what_i_see": {"type": "string", "description": "2-3 sentences: what part of the plant is visible and its overall condition."},
-        "timing_advice": {"type": "string", "description": "Whether now is the right time for this class, and what to defer."},
-        "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
-        "canes": {
-            "type": "array",
-            "description": "Each distinct rose cane you can trace in the photo.",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "description": "Short label: A, B, C..."},
-                    "path": {"type": "array", "items": _point, "description": "2-6 points along the cane, lowest visible point first."},
-                    "age": {"type": "string", "enum": ["young_green", "mature", "old_woody", "dead", "unclear"]},
-                    "keep": {"type": "boolean"},
-                    "note": {"type": "string"},
-                },
-                "required": ["id", "path", "age", "keep", "note"],
-                "additionalProperties": False,
-            },
+def answer_schema(rose_type: str) -> dict:
+    """Cuts only. The type field is added only when the user picked "I don't know"."""
+    cut = {
+        "type": "object",
+        "properties": {
+            "x": {"type": "integer"},
+            "y": {"type": "integer"},
+            "when": {"type": "string", "enum": WHEN_OPTIONS},
         },
-        "cuts": {
-            "type": "array",
-            "description": "Cuts in the order the gardener should make them. Empty if nothing should be cut.",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "step": {"type": "integer"},
-                    "cane_id": {"type": "string"},
-                    "x": {"type": "integer"},
-                    "y": {"type": "integer"},
-                    "action": {"type": "string", "enum": [
-                        "remove_at_base", "cut_back_to_live_wood", "shorten_lateral",
-                        "remove_twiggy_growth", "shorten_cane"]},
-                    "instruction": {"type": "string", "description": "One short imperative sentence."},
-                    "reason": {"type": "string"},
-                },
-                "required": ["step", "cane_id", "x", "y", "action", "instruction", "reason"],
-                "additionalProperties": False,
-            },
-        },
-        "leave_alone": {"type": "string", "description": "What the gardener should NOT cut, and why."},
-        "better_photo_tips": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["what_i_see", "timing_advice", "confidence", "canes", "cuts", "leave_alone", "better_photo_tips"],
-    "additionalProperties": False,
-}
+        "required": ["x", "y", "when"],
+        "additionalProperties": False,
+    }
+    props: dict = {"cuts": {"type": "array", "items": cut}}
+    required = ["cuts"]
+    if rose_type == UNKNOWN:
+        props = {"rose_type": {"type": "string", "enum": list(ROSE_TYPES)}, **props}
+        required.insert(0, "rose_type")
+    return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
 
 
 # ---------- image handling ----------
 
 def resized_size(width: int, height: int, max_edge: int = MAX_EDGE, max_tokens: int = MAX_VISUAL_TOKENS) -> tuple[int, int]:
-    """The size Claude would resize an image to. We resize to this ourselves so the
-    coordinates Claude returns line up with the image we draw on."""
+    """The size Claude would resize an image to. Resizing to it ourselves keeps Claude's
+    coordinates lined up with the image we draw on."""
     def fits(w, h):
         return (math.ceil(w / 28) * 28 <= max_edge and math.ceil(h / 28) * 28 <= max_edge
                 and math.ceil(w / 28) * math.ceil(h / 28) <= max_tokens)
@@ -160,58 +92,46 @@ def to_b64_jpeg(img: Image.Image) -> str:
     return base64.standard_b64encode(buf.getvalue()).decode()
 
 
-# ---------- Claude call ----------
+# ---------- Claude call (one pass) ----------
 
-def ask_claude(client: anthropic.Anthropic, img: Image.Image, rose_class: str, variety: str | None,
-               month: str | None) -> PruningPlan:
+def ask_claude(client: anthropic.Anthropic, img: Image.Image, rose_type: str) -> dict:
     w, h = img.size
-    context = [class_brief(rose_class)]
-    if variety:
-        context.append(f"Variety: '{variety}'.")
-    if month:
-        context.append(f"Month the photo was taken: {month}.")
-    user_text = (
-        " ".join(context)
-        + f"\n\nThe image is exactly {w} x {h} pixels. Identify the rose canes you can see, then give "
-        "me the pruning cuts for this plant, in order. Only mark cuts you can place confidently on a "
-        "visible cane."
-    )
+    if rose_type == UNKNOWN:
+        type_line = "The owner doesn't know the rose type. Pick the most likely of the three, then mark its cuts."
+    else:
+        type_line = f"Rose type: {rose_type} ({ROSE_TYPES[rose_type]})."
+    text = f"{type_line} The image is {w} x {h} pixels. Mark the pruning cuts."
 
     response = client.beta.messages.create(
         model=MODEL,
         max_tokens=16000,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
-        output_config={"effort": "high", "format": {"type": "json_schema", "schema": PLAN_SCHEMA}},
+        output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": answer_schema(rose_type)}},
         system=SYSTEM_PROMPT,
         messages=[{
             "role": "user",
             "content": [
                 {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": to_b64_jpeg(img)}},
-                {"type": "text", "text": user_text},
+                {"type": "text", "text": text},
             ],
         }],
     )
-
     if response.stop_reason == "refusal":
         raise RuntimeError(f"Claude declined this request: {response.stop_details}")
     if response.stop_reason == "max_tokens":
-        raise RuntimeError("Response hit max_tokens before the plan was complete.")
-    text = next(b.text for b in response.content if b.type == "text")
+        raise RuntimeError("Response hit max_tokens before the answer was complete.")
+
+    answer = json.loads(next(b.text for b in response.content if b.type == "text"))
+    answer.setdefault("rose_type", rose_type)
+    answer["guessed_type"] = rose_type == UNKNOWN
     u = response.usage
-    print(f"  tokens: {u.input_tokens} in / {u.output_tokens} out  (model: {response.model})")
-    return PruningPlan.model_validate_json(text)
+    answer["_usage"] = {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens}
+    return answer
 
 
 # ---------- drawing ----------
 
-AGE_COLORS = {
-    "young_green": (60, 200, 80),
-    "mature": (80, 160, 230),
-    "old_woody": (200, 150, 60),
-    "dead": (150, 150, 150),
-    "unclear": (200, 200, 200),
-}
 CUT_COLOR = (230, 30, 30)
 
 
@@ -225,132 +145,94 @@ def _font(size: int):
     return ImageFont.load_default(size)
 
 
-def _clamp(p: Point, w: int, h: int) -> tuple[int, int]:
-    return max(0, min(p.x, w - 1)), max(0, min(p.y, h - 1))
-
-
-def draw_plan(img: Image.Image, plan: PruningPlan, title: str) -> Image.Image:
+def draw_cuts(img: Image.Image, answer: dict) -> Image.Image:
     w, h = img.size
-    scale = max(w, h) / 1000
-    base = img.copy()
-    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    od = ImageDraw.Draw(overlay)
-    label_font, step_font = _font(int(22 * scale)), _font(int(26 * scale))
+    s = max(w, h) / 1000
+    out_img = img.copy()
+    d = ImageDraw.Draw(out_img)
+    num_font = _font(int(26 * s))
+    cuts = answer["cuts"]
 
-    # Canes: translucent polylines; solid for keep, dashed-look (thinner) for remove.
-    for cane in plan.canes:
-        pts = [_clamp(p, w, h) for p in cane.path]
-        color = AGE_COLORS.get(cane.age, (255, 255, 255))
-        width = int((10 if cane.keep else 6) * scale)
-        if len(pts) >= 2:
-            od.line(pts, fill=color + (150,), width=width, joint="curve")
-        lx, ly = pts[-1]
-        od.rounded_rectangle([lx + 6, ly - 16 * scale, lx + 6 + 34 * scale, ly + 16 * scale],
-                             radius=6 * scale, fill=(0, 0, 0, 170))
-        od.text((lx + 6 + 17 * scale, ly), cane.id, font=label_font, fill=color + (255,), anchor="mm")
+    for i, cut in enumerate(cuts, 1):
+        cx, cy = max(0, min(cut["x"], w - 1)), max(0, min(cut["y"], h - 1))
+        r = 16 * s
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(255, 255, 255), width=int(7 * s))
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=CUT_COLOR, width=int(4 * s))
+        # numbered badge, kept inside the image
+        br = 20 * s
+        bx = min(max(cx + 38 * s, br), w - br)
+        by = min(max(cy - 38 * s, br), h - br)
+        d.line([(cx, cy), (bx, by)], fill=(255, 255, 255), width=int(3 * s))
+        d.ellipse([bx - br, by - br, bx + br, by + br], fill=CUT_COLOR, outline=(255, 255, 255), width=int(3 * s))
+        d.text((bx, by), str(i), font=num_font, fill=(255, 255, 255), anchor="mm")
 
-    base = Image.alpha_composite(base.convert("RGBA"), overlay)
-    d = ImageDraw.Draw(base)
+    # Side panel: rose type, then cut numbers grouped by when.
+    head, body = _font(int(24 * s)), _font(int(20 * s))
+    type_label = ROSE_TYPES[answer["rose_type"]]
+    lines = [(type_label + (" (best guess)" if answer["guessed_type"] else ""), head, (255, 255, 255)), ("", body, None)]
+    if not cuts:
+        lines.append(("No cuts needed.", body, (255, 255, 255)))
+    for when in WHEN_OPTIONS:
+        nums = [str(i) for i, c in enumerate(cuts, 1) if c["when"] == when]
+        if nums:
+            lines.append((when, head, (230, 200, 120)))
+            lines.append(("Cut " + ", ".join(nums), body, (255, 255, 255)))
+            lines.append(("", body, None))
 
-    # Cuts: red bar across the cane plus a numbered badge.
-    canes = {c.id: c for c in plan.canes}
-    for cut in sorted(plan.cuts, key=lambda c: c.step):
-        cx, cy = _clamp(Point(x=cut.x, y=cut.y), w, h)
-        angle = 0.0
-        cane = canes.get(cut.cane_id)
-        if cane and len(cane.path) >= 2:  # bar perpendicular to the nearest cane segment
-            best = min(zip(cane.path, cane.path[1:]),
-                       key=lambda s: math.dist((cx, cy), ((s[0].x + s[1].x) / 2, (s[0].y + s[1].y) / 2)))
-            angle = math.atan2(best[1].y - best[0].y, best[1].x - best[0].x) + math.pi / 2
-        half = 26 * scale
-        dx, dy = math.cos(angle) * half, math.sin(angle) * half
-        d.line([(cx - dx, cy - dy), (cx + dx, cy + dy)], fill=(255, 255, 255), width=int(10 * scale))
-        d.line([(cx - dx, cy - dy), (cx + dx, cy + dy)], fill=CUT_COLOR, width=int(6 * scale))
-        r = 20 * scale
-        bx, by = cx + 34 * scale, cy - 34 * scale
-        d.ellipse([bx - r, by - r, bx + r, by + r], fill=CUT_COLOR, outline=(255, 255, 255), width=int(3 * scale))
-        d.text((bx, by), str(cut.step), font=step_font, fill=(255, 255, 255), anchor="mm")
-
-    # Side panel with the numbered steps.
-    panel_w = int(w * 0.62)
-    body_font, head_font = _font(int(17 * scale)), _font(int(22 * scale))
-    wrap = max(24, int(panel_w / (body_font.size * 0.52)))
-    lines: list[tuple[str, object, tuple]] = [(title, head_font, (255, 255, 255)), ("", body_font, (0, 0, 0))]
-    if plan.cuts:
-        for cut in sorted(plan.cuts, key=lambda c: c.step):
-            for i, ln in enumerate(textwrap.wrap(f"{cut.step}. {cut.instruction}", wrap)):
-                lines.append((ln if i == 0 else "    " + ln, body_font, (255, 255, 255)))
-            for ln in textwrap.wrap(f"why: {cut.reason}", wrap - 4):
-                lines.append(("    " + ln, body_font, (170, 170, 170)))
-    else:
-        lines.append(("No cuts recommended from this photo.", body_font, (255, 255, 255)))
-    lines.append(("", body_font, (0, 0, 0)))
-    for ln in textwrap.wrap(f"Leave alone: {plan.leave_alone}", wrap):
-        lines.append((ln, body_font, (140, 220, 140)))
-    lines.append(("", body_font, (0, 0, 0)))
-    for ln in textwrap.wrap(f"Timing: {plan.timing_advice}", wrap):
-        lines.append((ln, body_font, (230, 200, 120)))
-    lines.append(("", body_font, (0, 0, 0)))
-    lines.append((f"Confidence: {plan.confidence}", body_font, (200, 200, 200)))
-    legend_font = _font(int(14 * scale))
-    lines.append(("Cane colours: green = young, blue = mature, tan = old, gray = dead", legend_font, (170, 170, 170)))
-    lines.append(("Thick line = keep, thin line = remove. Red bar = cut here.", legend_font, (170, 170, 170)))
-
-    line_h = int(body_font.size * 1.35)
-    panel_h = max(h, int(len(lines) * line_h + 40 * scale))
-    out = Image.new("RGB", (w + panel_w, panel_h), (24, 24, 24))
-    out.paste(base.convert("RGB"), (0, 0))
+    margin = int(24 * s)
+    text_w = max(font.getlength(text) for text, font, _ in lines if text)
+    panel_w = max(int(w * 0.3), int(text_w) + 2 * margin)
+    out = Image.new("RGB", (w + panel_w, h), (24, 24, 24))
+    out.paste(out_img, (0, 0))
     pd = ImageDraw.Draw(out)
-    y = int(20 * scale)
+    y = margin
     for text, font, color in lines:
-        pd.text((w + int(20 * scale), y), text, font=font, fill=color)
-        y += line_h
+        if text:
+            pd.text((w + margin, y), text, font=font, fill=color)
+        y += int(font.size * 1.45)
     return out
 
 
-def plan_markdown(plan: PruningPlan, title: str) -> str:
-    md = [f"# {title}", "", f"**What I see:** {plan.what_i_see}", "", f"**Timing:** {plan.timing_advice}", "",
-          f"**Confidence:** {plan.confidence}", "", "## Cuts, in order", ""]
-    if plan.cuts:
-        for c in sorted(plan.cuts, key=lambda c: c.step):
-            md.append(f"{c.step}. **{c.instruction}** (cane {c.cane_id}, {c.action.replace('_', ' ')}). {c.reason}")
-    else:
-        md.append("None from this photo.")
-    md += ["", f"**Leave alone:** {plan.leave_alone}", "", "## Canes identified", ""]
-    for c in plan.canes:
-        md.append(f"- **{c.id}** ({c.age.replace('_', ' ')}, {'keep' if c.keep else 'remove'}): {c.note}")
-    if plan.better_photo_tips:
-        md += ["", "## For a better result, send", ""] + [f"- {t}" for t in plan.better_photo_tips]
-    return "\n".join(md) + "\n"
+# ---------- rose type choice ----------
+
+def choose_rose_type() -> str:
+    options = list(ROSE_TYPES) + [UNKNOWN]
+    print("What type of rose is it?")
+    for i, key in enumerate(options, 1):
+        print(f"  {i}. {ROSE_TYPES.get(key, "I don't know")}")
+    while True:
+        pick = input("Choose 1-4: ").strip()
+        if pick.isdigit() and 1 <= int(pick) <= len(options):
+            return options[int(pick) - 1]
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("photos", nargs="+", type=Path)
-    ap.add_argument("--rose-class", required=True, choices=sorted(ROSE_CLASSES))
-    ap.add_argument("--variety")
-    ap.add_argument("--month", help="Month the photo was taken, e.g. December")
+    ap.add_argument("--rose-type", choices=list(ROSE_TYPES) + [UNKNOWN],
+                    help="skip the question; 'unknown' lets Claude pick")
     ap.add_argument("--out", type=Path, default=Path("out"))
     args = ap.parse_args()
 
+    rose_type = args.rose_type or choose_rose_type()
     args.out.mkdir(parents=True, exist_ok=True)
     client = anthropic.Anthropic()
     failures = 0
     for photo in args.photos:
-        print(f"{photo.name}:")
-        img = load_for_claude(photo)
-        title = f"{args.variety or ROSE_CLASSES[args.rose_class][0]}: {photo.stem}"
         try:
-            plan = ask_claude(client, img, args.rose_class, args.variety, args.month)
-        except (anthropic.APIError, RuntimeError, ValidationError) as e:
-            print(f"  failed: {e}", file=sys.stderr)
+            answer = ask_claude(client, load_for_claude(photo), rose_type)
+        except (anthropic.APIError, RuntimeError, ValueError) as e:
+            print(f"{photo.name}: failed: {e}", file=sys.stderr)
             failures += 1
             continue
-        stem = args.out / f"{photo.stem}_plan"
-        draw_plan(img, plan, title).save(stem.with_suffix(".png"))
-        stem.with_suffix(".json").write_text(json.dumps(plan.model_dump(), indent=2, ensure_ascii=False))
-        stem.with_suffix(".md").write_text(plan_markdown(plan, title))
-        print(f"  {len(plan.canes)} canes, {len(plan.cuts)} cuts, confidence {plan.confidence} -> {stem}.png")
+        img = load_for_claude(photo)
+        stem = args.out / f"{photo.stem}_cuts"
+        draw_cuts(img, answer).save(stem.with_suffix(".png"))
+        stem.with_suffix(".json").write_text(json.dumps(answer, indent=2, ensure_ascii=False))
+        u = answer["_usage"]
+        guess = f" (guessed {answer['rose_type']})" if answer["guessed_type"] else ""
+        print(f"{photo.name}: {len(answer['cuts'])} cuts{guess}; "
+              f"{u['input_tokens']} in / {u['output_tokens']} out -> {stem}.png")
     return 1 if failures else 0
 
 
