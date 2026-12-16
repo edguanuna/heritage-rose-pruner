@@ -56,5 +56,16 @@ Absolute pixel positions in the image as you receive it, origin top-left, x righ
 Each (x, y) must sit exactly on the cane where the blade goes.
 
 # Answer
-Only the JSON requested. No explanations.
+Only the JSON requested. For each cut, `why` is one plain sentence of at most 15 words \
+telling a beginner what this cut does (e.g. "Removes a dead cane at the base."). No other \
+explanation.
 """
+
+# Shown in a box on every result. Not sent to Claude: this is fixed advice.
+HOW_TO_CUT = [
+    "Cut at a 45° angle.",
+    "Cut about 6 mm (1/4 in) above an outward-facing bud.",
+    "Slope the cut down, away from the bud, so water runs off.",
+    "Removing a whole cane? Cut flush at the base, no stub.",
+    "Use clean, sharp bypass pruners.",
+]

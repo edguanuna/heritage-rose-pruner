@@ -1,12 +1,13 @@
 """Rose pruning prototype for San Diego.
 
 Asks what type of rose it is (or "I don't know"), sends the photo and the pruning rules to
-Claude in one request, and draws the cuts onto the photo with when to make them.
+Claude in one request, and draws the cuts onto the photo with when to make them and a
+one-sentence reason for each. Reads JPEG, PNG and iPhone HEIC photos.
 
 Usage:
-    python prune.py photos/zephirine_5691.jpg              # asks for the rose type
+    python prune.py ~/Downloads/rose1.HEIC                     # asks for the rose type
     python prune.py photos/*.jpg --rose-type heritage
-    python prune.py photos/*.jpg --rose-type unknown       # Claude picks one of the three
+    python prune.py photos/*.jpg --rose-type unknown           # Claude picks one of the three
 
 Outputs, per photo, in out/: <name>_cuts.png (annotated) and <name>_cuts.json
 """
@@ -23,8 +24,11 @@ from pathlib import Path
 
 import anthropic
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+from pillow_heif import register_heif_opener
 
-from rose_rules import ROSE_TYPES, SYSTEM_PROMPT, WHEN_OPTIONS
+from rose_rules import HOW_TO_CUT, ROSE_TYPES, SYSTEM_PROMPT, WHEN_OPTIONS
+
+register_heif_opener()  # lets Pillow open iPhone .HEIC photos
 
 MODEL = "claude-opus-5-5"
 # Thinking depth. Lower = fewer output tokens, but cut placement may get less careful.
@@ -37,15 +41,17 @@ UNKNOWN = "unknown"
 # ---------- answer format ----------
 
 def answer_schema(rose_type: str) -> dict:
-    """Cuts only. The type field is added only when the user picked "I don't know"."""
+    """Cuts only. When the user picked "I don't know", a required `rose_type` field is
+    added, limited to the three preset types: this is where Claude's guess comes from."""
     cut = {
         "type": "object",
         "properties": {
             "x": {"type": "integer"},
             "y": {"type": "integer"},
             "when": {"type": "string", "enum": WHEN_OPTIONS},
+            "why": {"type": "string", "description": "One plain sentence, at most 15 words."},
         },
-        "required": ["x", "y", "when"],
+        "required": ["x", "y", "when", "why"],
         "additionalProperties": False,
     }
     props: dict = {"cuts": {"type": "array", "items": cut}}
@@ -87,6 +93,7 @@ def load_for_claude(path: Path) -> Image.Image:
 
 
 def to_b64_jpeg(img: Image.Image) -> str:
+    # Re-encoding drops the photo's metadata (including GPS location) before upload.
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=92)
     return base64.standard_b64encode(buf.getvalue()).decode()
@@ -123,6 +130,7 @@ def ask_claude(client: anthropic.Anthropic, img: Image.Image, rose_type: str) ->
         raise RuntimeError("Response hit max_tokens before the answer was complete.")
 
     answer = json.loads(next(b.text for b in response.content if b.type == "text"))
+    # If the user chose a type, the answer has no rose_type field: fill in their choice.
     answer.setdefault("rose_type", rose_type)
     answer["guessed_type"] = rose_type == UNKNOWN
     u = response.usage
@@ -133,6 +141,7 @@ def ask_claude(client: anthropic.Anthropic, img: Image.Image, rose_type: str) ->
 # ---------- drawing ----------
 
 CUT_COLOR = (230, 30, 30)
+PANEL_BG = (24, 24, 24)
 
 
 def _font(size: int):
@@ -145,51 +154,130 @@ def _font(size: int):
     return ImageFont.load_default(size)
 
 
+def _wrap(text: str, font, max_w: float) -> list[str]:
+    lines, line = [], ""
+    for word in text.split():
+        trial = f"{line} {word}".strip()
+        if font.getlength(trial) <= max_w or not line:
+            line = trial
+        else:
+            lines.append(line)
+            line = word
+    return lines + ([line] if line else [])
+
+
+def place_badges(points: list[tuple[float, float]], ring_r: float, badge_r: float,
+                 w: int, h: int, s: float) -> list[tuple[float, float]]:
+    """Put each numbered badge near its cut without covering another badge or cut ring.
+    Tries directions around the cut, moving further out until a free spot is found."""
+    obstacles = [(x, y, ring_r) for x, y in points]
+    gap = 6 * s
+    angles = [-45, -135, 45, 135, -90, 90, 0, 180, -22, -158, 22, 158]
+    placed = []
+    for cx, cy in points:
+        best = None
+        for dist in (40, 70, 100, 135, 175, 220):
+            for a in angles:
+                bx = min(max(cx + math.cos(math.radians(a)) * dist * s, badge_r), w - badge_r)
+                by = min(max(cy + math.sin(math.radians(a)) * dist * s, badge_r), h - badge_r)
+                if all(math.dist((bx, by), (ox, oy)) >= badge_r + orad + gap for ox, oy, orad in obstacles):
+                    best = (bx, by)
+                    break
+            if best:
+                break
+        best = best or (min(cx + 40 * s, w - badge_r), max(cy - 40 * s, badge_r))
+        placed.append(best)
+        obstacles.append((best[0], best[1], badge_r))
+    return placed
+
+
+def draw_cut_diagram(d: ImageDraw.ImageDraw, x: int, y: int, size: int):
+    """Small fixed diagram: a cane with an outward bud and a 45° cut sloping away from it."""
+    cane_w = size * 0.22
+    cx = x + size * 0.42
+    top, bottom = y, y + size
+    bud_y = y + size * 0.55
+    cut_hi = bud_y - size * 0.12              # cut starts just above the bud...
+    cut_lo = cut_hi + cane_w                  # ...and drops one cane-width across: 45°
+    left, right = cx - cane_w / 2, cx + cane_w / 2
+    # removed part (faded) and kept part of the cane
+    d.polygon([(left, top), (right, top), (right, cut_hi), (left, cut_lo)], fill=(80, 80, 80))
+    d.polygon([(left, cut_lo), (right, cut_hi), (right, bottom), (left, bottom)], fill=(70, 150, 70))
+    # outward-facing bud on the right side
+    d.polygon([(right, bud_y - size * 0.06), (right + size * 0.13, bud_y), (right, bud_y + size * 0.06)],
+              fill=(200, 60, 80))
+    # the cut line, extended a little each side
+    ext = cane_w * 0.35
+    d.line([(left - ext, cut_lo + ext), (right + ext, cut_hi - ext)], fill=CUT_COLOR, width=max(3, size // 30))
+
+
 def draw_cuts(img: Image.Image, answer: dict) -> Image.Image:
     w, h = img.size
     s = max(w, h) / 1000
     out_img = img.copy()
     d = ImageDraw.Draw(out_img)
-    num_font = _font(int(26 * s))
+    num_font = _font(int(24 * s))
     cuts = answer["cuts"]
 
-    for i, cut in enumerate(cuts, 1):
-        cx, cy = max(0, min(cut["x"], w - 1)), max(0, min(cut["y"], h - 1))
-        r = 16 * s
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(255, 255, 255), width=int(7 * s))
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=CUT_COLOR, width=int(4 * s))
-        # numbered badge, kept inside the image
-        br = 20 * s
-        bx = min(max(cx + 38 * s, br), w - br)
-        by = min(max(cy - 38 * s, br), h - br)
+    ring_r, badge_r = 16 * s, 19 * s
+    points = [(max(0, min(c["x"], w - 1)), max(0, min(c["y"], h - 1))) for c in cuts]
+    badges = place_badges(points, ring_r, badge_r, w, h, s)
+    for i, ((cx, cy), (bx, by)) in enumerate(zip(points, badges), 1):
         d.line([(cx, cy), (bx, by)], fill=(255, 255, 255), width=int(3 * s))
-        d.ellipse([bx - br, by - br, bx + br, by + br], fill=CUT_COLOR, outline=(255, 255, 255), width=int(3 * s))
+        d.ellipse([cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r], outline=(255, 255, 255), width=int(7 * s))
+        d.ellipse([cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r], outline=CUT_COLOR, width=int(4 * s))
+    for i, (bx, by) in enumerate(badges, 1):
+        d.ellipse([bx - badge_r, by - badge_r, bx + badge_r, by + badge_r], fill=CUT_COLOR,
+                  outline=(255, 255, 255), width=int(3 * s))
         d.text((bx, by), str(i), font=num_font, fill=(255, 255, 255), anchor="mm")
 
-    # Side panel: rose type, then cut numbers grouped by when.
-    head, body = _font(int(24 * s)), _font(int(20 * s))
-    type_label = ROSE_TYPES[answer["rose_type"]]
-    lines = [(type_label + (" (best guess)" if answer["guessed_type"] else ""), head, (255, 255, 255)), ("", body, None)]
+    # ----- side panel -----
+    panel_w = int(w * 0.55)
+    margin = int(24 * s)
+    text_w = panel_w - 2 * margin
+    head, body, small = _font(int(22 * s)), _font(int(17 * s)), _font(int(15 * s))
+    lines: list[tuple[str, object, tuple | None]] = []
+    type_label = ROSE_TYPES[answer["rose_type"]] + (" (best guess)" if answer["guessed_type"] else "")
+    lines += [(ln, head, (255, 255, 255)) for ln in _wrap(type_label, head, text_w)]
+    lines.append(("", body, None))
     if not cuts:
         lines.append(("No cuts needed.", body, (255, 255, 255)))
     for when in WHEN_OPTIONS:
-        nums = [str(i) for i, c in enumerate(cuts, 1) if c["when"] == when]
-        if nums:
-            lines.append((when, head, (230, 200, 120)))
-            lines.append(("Cut " + ", ".join(nums), body, (255, 255, 255)))
-            lines.append(("", body, None))
+        group = [(i, c) for i, c in enumerate(cuts, 1) if c["when"] == when]
+        if not group:
+            continue
+        lines.append((when, head, (230, 200, 120)))
+        for i, c in group:
+            for k, ln in enumerate(_wrap(f"{i}. {c['why']}", body, text_w - 20 * s)):
+                lines.append((ln if k == 0 else "     " + ln, body, (255, 255, 255)))
+        lines.append(("", body, None))
 
-    margin = int(24 * s)
-    text_w = max(font.getlength(text) for text, font, _ in lines if text)
-    panel_w = max(int(w * 0.3), int(text_w) + 2 * margin)
-    out = Image.new("RGB", (w + panel_w, h), (24, 24, 24))
+    # how-to-cut box (fixed text, not from Claude)
+    diag = int(110 * s)
+    box_lines = [(ln, small) for item in HOW_TO_CUT for ln in _wrap("• " + item, small, text_w - diag - 40 * s)]
+    box_h = int(max(diag + 50 * s, len(box_lines) * small.size * 1.4 + 60 * s))
+
+    line_h = lambda f: int(f.size * 1.45)
+    text_h = sum(line_h(f) for _, f, _ in lines)
+    panel_h = max(h, margin + text_h + box_h + 2 * margin)
+    out = Image.new("RGB", (w + panel_w, panel_h), PANEL_BG)
     out.paste(out_img, (0, 0))
     pd = ImageDraw.Draw(out)
     y = margin
     for text, font, color in lines:
         if text:
             pd.text((w + margin, y), text, font=font, fill=color)
-        y += int(font.size * 1.45)
+        y += line_h(font)
+
+    bx0, by0 = w + margin, max(y + margin, panel_h - box_h - margin)
+    pd.rounded_rectangle([bx0, by0, bx0 + text_w, by0 + box_h], radius=int(10 * s),
+                         fill=(40, 40, 40), outline=(120, 120, 120), width=max(1, int(2 * s)))
+    pd.text((bx0 + 16 * s, by0 + 12 * s), "How to make each cut", font=head, fill=(230, 200, 120))
+    draw_cut_diagram(pd, int(bx0 + 16 * s), int(by0 + 46 * s), diag)
+    ty = by0 + 46 * s
+    for ln, f in box_lines:
+        pd.text((bx0 + diag + 36 * s, ty), ln, font=f, fill=(225, 225, 225))
+        ty += f.size * 1.4
     return out
 
 
@@ -219,13 +307,13 @@ def main() -> int:
     client = anthropic.Anthropic()
     failures = 0
     for photo in args.photos:
+        img = load_for_claude(photo)
         try:
-            answer = ask_claude(client, load_for_claude(photo), rose_type)
+            answer = ask_claude(client, img, rose_type)
         except (anthropic.APIError, RuntimeError, ValueError) as e:
             print(f"{photo.name}: failed: {e}", file=sys.stderr)
             failures += 1
             continue
-        img = load_for_claude(photo)
         stem = args.out / f"{photo.stem}_cuts"
         draw_cuts(img, answer).save(stem.with_suffix(".png"))
         stem.with_suffix(".json").write_text(json.dumps(answer, indent=2, ensure_ascii=False))
