@@ -28,6 +28,19 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python prune.py photos/*.jpg --rose-type unknown     # skip the question
 ```
 
+## Use it from your phone (Mac as the server)
+
+```bash
+.venv/bin/python server.py
+```
+
+It prints an address such as `http://192.168.12.245:8000` and a 6-digit passcode. On a phone on the same Wi-Fi, open that address, pick the rose type, take a photo and enter the passcode (the phone remembers it). The tap-to-zoom result comes back in about 15–20 seconds. Results are also saved on the Mac in `my_out/phone/`.
+
+- Nothing is deployed: it only listens on your home network, and every request needs the passcode.
+- The first time, macOS may ask whether Python can accept incoming connections: click **Allow**.
+- The Mac must stay awake: keep the lid open, or run `caffeinate -i .venv/bin/python server.py`.
+- Set your own passcode with `ROSE_PASSCODE=1234 .venv/bin/python server.py`.
+
 ## Cost
 
 About 6,000 input and 300–500 output tokens per photo, roughly $0.03 at Opus 5.5 prices. Most of that is the photo itself. `EFFORT` in `prune.py` sets how much Claude thinks before answering; lower is cheaper but may place cuts less carefully.

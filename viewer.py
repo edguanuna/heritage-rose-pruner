@@ -18,6 +18,12 @@ from rose_rules import HOW_TO_CUT, ROSE_TYPES, WHEN_OPTIONS
 
 
 def write_page(img: Image.Image, answer: dict, badges: list[tuple[float, float]], path: Path, title: str) -> None:
+    path.write_text(render_page(img, answer, badges, title), encoding="utf-8")
+
+
+def render_page(img: Image.Image, answer: dict, badges: list[tuple[float, float]], title: str,
+                home_link: str | None = None) -> str:
+    """The page as an HTML string. `home_link` adds a "New photo" link (used by the server)."""
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=85)
     data = {
@@ -34,11 +40,12 @@ def write_page(img: Image.Image, answer: dict, badges: list[tuple[float, float]]
             for i, (c, (bx, by)) in enumerate(zip(answer["cuts"], badges), 1)
         ],
     }
-    html = (TEMPLATE
+    home = (f'<a class="home" href="{_esc(home_link)}">&larr; New photo</a>' if home_link else "")
+    return (TEMPLATE
             .replace("__TITLE__", _esc(title))
+            .replace("__HOME__", home)
             .replace("__IMG__", base64.standard_b64encode(buf.getvalue()).decode())
             .replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
-    path.write_text(html, encoding="utf-8")
 
 
 def _esc(s: str) -> str:
@@ -98,6 +105,7 @@ TEMPLATE = r"""<!DOCTYPE html>
   summary { cursor:pointer; color:var(--gold); font-weight:700; }
   details ul { margin:8px 0 0; padding-left:20px; }
   [hidden] { display:none !important; }
+  .home { display:inline-block; color:var(--gold); text-decoration:none; font-weight:600; margin-bottom:8px; }
 </style>
 </head>
 <body>
@@ -112,6 +120,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 
   <section>
     <div style="margin-bottom:12px">
+      __HOME__
       <h1 id="rose"></h1>
       <p class="sub" id="guess"></p>
     </div>

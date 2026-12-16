@@ -27,7 +27,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pillow_heif import register_heif_opener
 
 from rose_rules import HOW_TO_CUT, ROSE_TYPES, SYSTEM_PROMPT, WHEN_OPTIONS
-from viewer import write_page
+from viewer import render_page, write_page
 
 register_heif_opener()  # lets Pillow open iPhone .HEIC photos
 
@@ -284,13 +284,20 @@ def draw_cuts(img: Image.Image, answer: dict) -> Image.Image:
     return out
 
 
-def write_interactive(img: Image.Image, answer: dict, path: Path, title: str) -> None:
-    """Tap-to-zoom page. Badges are larger than in the PNG so they're easy to tap on a phone."""
+def _page_badges(img: Image.Image, answer: dict) -> list[tuple[float, float]]:
+    """Badges for the tap-to-zoom page: larger than in the PNG so they're easy to tap."""
     w, h = img.size
     s = max(w, h) / 1000
     points = [(max(0, min(c["x"], w - 1)), max(0, min(c["y"], h - 1))) for c in answer["cuts"]]
-    badges = place_badges(points, 16 * s, 26 * s, w, h, s)
-    write_page(img, answer, badges, path, title)
+    return place_badges(points, 16 * s, 26 * s, w, h, s)
+
+
+def write_interactive(img: Image.Image, answer: dict, path: Path, title: str) -> None:
+    write_page(img, answer, _page_badges(img, answer), path, title)
+
+
+def interactive_html(img: Image.Image, answer: dict, title: str, home_link: str | None = None) -> str:
+    return render_page(img, answer, _page_badges(img, answer), title, home_link)
 
 
 # ---------- rose type choice ----------
