@@ -27,6 +27,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pillow_heif import register_heif_opener
 
 from rose_rules import HOW_TO_CUT, ROSE_TYPES, SYSTEM_PROMPT, WHEN_OPTIONS
+from viewer import write_page
 
 register_heif_opener()  # lets Pillow open iPhone .HEIC photos
 
@@ -36,6 +37,7 @@ EFFORT = "medium"
 # Claude 4.7+ high-resolution vision limits (Anthropic "vision coordinates" docs).
 MAX_EDGE, MAX_VISUAL_TOKENS = 2576, 4784
 UNKNOWN = "unknown"
+CUT_KINDS = ["shorten", "remove_at_base"]
 
 
 # ---------- answer format ----------
@@ -49,9 +51,10 @@ def answer_schema(rose_type: str) -> dict:
             "x": {"type": "integer"},
             "y": {"type": "integer"},
             "when": {"type": "string", "enum": WHEN_OPTIONS},
+            "kind": {"type": "string", "enum": CUT_KINDS},
             "why": {"type": "string", "description": "One plain sentence, at most 15 words."},
         },
-        "required": ["x", "y", "when", "why"],
+        "required": ["x", "y", "when", "kind", "why"],
         "additionalProperties": False,
     }
     props: dict = {"cuts": {"type": "array", "items": cut}}
@@ -281,6 +284,15 @@ def draw_cuts(img: Image.Image, answer: dict) -> Image.Image:
     return out
 
 
+def write_interactive(img: Image.Image, answer: dict, path: Path, title: str) -> None:
+    """Tap-to-zoom page. Badges are larger than in the PNG so they're easy to tap on a phone."""
+    w, h = img.size
+    s = max(w, h) / 1000
+    points = [(max(0, min(c["x"], w - 1)), max(0, min(c["y"], h - 1))) for c in answer["cuts"]]
+    badges = place_badges(points, 16 * s, 26 * s, w, h, s)
+    write_page(img, answer, badges, path, title)
+
+
 # ---------- rose type choice ----------
 
 def choose_rose_type() -> str:
@@ -317,6 +329,7 @@ def main() -> int:
         stem = args.out / f"{photo.stem}_cuts"
         draw_cuts(img, answer).save(stem.with_suffix(".png"))
         stem.with_suffix(".json").write_text(json.dumps(answer, indent=2, ensure_ascii=False))
+        write_interactive(img, answer, stem.with_suffix(".html"), photo.stem)
         u = answer["_usage"]
         guess = f" (guessed {answer['rose_type']})" if answer["guessed_type"] else ""
         print(f"{photo.name}: {len(answer['cuts'])} cuts{guess}; "

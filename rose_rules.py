@@ -48,6 +48,8 @@ in January remove dead wood only. All other cuts wait until just after spring fl
 
 # Every cut
 - About 6 mm (1/4 in) above an outward-facing bud, or flush at the base when removing a cane.
+- `kind` is "shorten" when part of a cane stays (the gardener cuts above a bud near your \
+mark) or "remove_at_base" when the whole cane, twig or stub comes out at its base.
 - Only mark cuts on wood you are confident is part of the rose. If unsure, leave it out.
 - Return no cuts if nothing in the photo should be cut.
 
@@ -67,5 +69,4 @@ HOW_TO_CUT = [
     "Cut about 6 mm (1/4 in) above an outward-facing bud.",
     "Slope the cut down, away from the bud, so water runs off.",
     "Removing a whole cane? Cut flush at the base, no stub.",
-    "Use clean, sharp bypass pruners.",
 ]
