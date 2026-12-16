@@ -1,0 +1,261 @@
+{
+  "what_i_see": "This is a close view of the lower canes of a thornless climbing bourbon, with about eight canes rising from soil level. There is a strong, healthy young green cane in the centre, several mature tan-brown canes (some with a harmless orange-green algae film), and one thin, pale gray, twiggy cane on the left that looks dead. The crown and the tops of the canes are outside the frame.",
+  "timing_advice": "December is too early for the main prune of a repeat-blooming bourbon like 'Zéphirine Drouhin'. Now, only remove wood that is clearly dead or broken. Leave shortening the side shoots (laterals) to 2-3 buds, and any decision about old canes, until late winter or early spring when the buds start to swell.",
+  "confidence": "medium",
+  "canes": [
+    {
+      "id": "A",
+      "path": [
+        {
+          "x": 430,
+          "y": 2200
+        },
+        {
+          "x": 330,
+          "y": 1600
+        },
+        {
+          "x": 200,
+          "y": 1100
+        },
+        {
+          "x": 60,
+          "y": 600
+        },
+        {
+          "x": 0,
+          "y": 330
+        }
+      ],
+      "age": "mature",
+      "keep": true,
+      "note": "Thick tan-brown cane on the far left. It looks sound and is part of the framework."
+    },
+    {
+      "id": "B",
+      "path": [
+        {
+          "x": 265,
+          "y": 2200
+        },
+        {
+          "x": 270,
+          "y": 1700
+        },
+        {
+          "x": 300,
+          "y": 1250
+        },
+        {
+          "x": 350,
+          "y": 950
+        },
+        {
+          "x": 240,
+          "y": 700
+        },
+        {
+          "x": 130,
+          "y": 480
+        }
+      ],
+      "age": "dead",
+      "keep": false,
+      "note": "Thin, pale gray, twiggy cane with shrivelled-looking tips. It is very likely dead. Confirm with a scratch test before cutting."
+    },
+    {
+      "id": "C",
+      "path": [
+        {
+          "x": 740,
+          "y": 1500
+        },
+        {
+          "x": 690,
+          "y": 1050
+        },
+        {
+          "x": 600,
+          "y": 750
+        },
+        {
+          "x": 450,
+          "y": 350
+        },
+        {
+          "x": 270,
+          "y": 50
+        }
+      ],
+      "age": "mature",
+      "keep": true,
+      "note": "Brown cane leaning up to the left, with a small side twig near the top. Keep it; look at the side twig again in spring."
+    },
+    {
+      "id": "D",
+      "path": [
+        {
+          "x": 790,
+          "y": 2200
+        },
+        {
+          "x": 760,
+          "y": 1700
+        },
+        {
+          "x": 740,
+          "y": 1000
+        },
+        {
+          "x": 700,
+          "y": 500
+        },
+        {
+          "x": 640,
+          "y": 250
+        },
+        {
+          "x": 680,
+          "y": 0
+        }
+      ],
+      "age": "old_woody",
+      "keep": true,
+      "note": "The oldest-looking cane, thick and coated with orange-green algae (harmless). Keep it this winter. Consider removing it in a later year only if it stops producing."
+    },
+    {
+      "id": "E",
+      "path": [
+        {
+          "x": 830,
+          "y": 2200
+        },
+        {
+          "x": 830,
+          "y": 1500
+        },
+        {
+          "x": 840,
+          "y": 1000
+        },
+        {
+          "x": 850,
+          "y": 500
+        },
+        {
+          "x": 850,
+          "y": 0
+        }
+      ],
+      "age": "mature",
+      "keep": true,
+      "note": "Straight tan cane partly hidden behind D. It looks healthy."
+    },
+    {
+      "id": "F",
+      "path": [
+        {
+          "x": 860,
+          "y": 1600
+        },
+        {
+          "x": 900,
+          "y": 1200
+        },
+        {
+          "x": 940,
+          "y": 800
+        },
+        {
+          "x": 1000,
+          "y": 400
+        },
+        {
+          "x": 1040,
+          "y": 0
+        }
+      ],
+      "age": "young_green",
+      "keep": true,
+      "note": "Thinner young green cane. Keep it as future framework."
+    },
+    {
+      "id": "G",
+      "path": [
+        {
+          "x": 870,
+          "y": 2200
+        },
+        {
+          "x": 910,
+          "y": 1700
+        },
+        {
+          "x": 960,
+          "y": 1200
+        },
+        {
+          "x": 1000,
+          "y": 700
+        },
+        {
+          "x": 1060,
+          "y": 300
+        },
+        {
+          "x": 1100,
+          "y": 0
+        }
+      ],
+      "age": "young_green",
+      "keep": true,
+      "note": "Vigorous new basal cane with reddish nodes. This is the best replacement cane, so protect it. The thin stalks sticking out are old leaf stalks, not laterals."
+    },
+    {
+      "id": "H",
+      "path": [
+        {
+          "x": 1260,
+          "y": 2200
+        },
+        {
+          "x": 1270,
+          "y": 1600
+        },
+        {
+          "x": 1370,
+          "y": 1000
+        },
+        {
+          "x": 1400,
+          "y": 500
+        },
+        {
+          "x": 1450,
+          "y": 50
+        }
+      ],
+      "age": "mature",
+      "keep": true,
+      "note": "Right-hand cane with a dull brown-green coating. It looks alive and should be kept."
+    }
+  ],
+  "cuts": [
+    {
+      "step": 1,
+      "cane_id": "B",
+      "x": 263,
+      "y": 2180,
+      "action": "remove_at_base",
+      "instruction": "Scratch the bark with a thumbnail; if it is brown and dry underneath, cut this gray cane flush at its base with no stub.",
+      "reason": "It appears to be dead wood. Dead wood is always removed first and is safe to take out in winter. If the scratch shows green underneath, leave it until spring."
+    }
+  ],
+  "leave_alone": "Do not cut the green canes F and G. They are this rose's future and will flower well. Leave the mature and old canes A, C, D, E and H this winter, even the algae-covered ones; the orange-green film is harmless and not a disease. Do not cut off the dried leaf stalks on G. Do not shorten anything now: lateral shortening to 2-3 buds waits until late winter or early spring.",
+  "better_photo_tips": [
+    "Take a photo of the whole plant from a few steps back so the full height of each cane and the support are visible.",
+    "Take a photo of the base and crown with the leaf litter cleared, so I can see where each cane starts.",
+    "In late winter, photograph the upper framework where the laterals grow so lateral cuts can be marked.",
+    "Photograph on an overcast day to avoid the strong shadows that hide cane colour."
+  ]
+}
